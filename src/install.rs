@@ -3518,11 +3518,6 @@ fn antigravity_hook_command(target_exe: &Path) -> String {
     format!("\"{exe}\" hook antigravity")
 }
 
-fn claude_code_hook_command(target_exe: &Path) -> String {
-    let fwd = target_exe.to_string_lossy().replace('\\', "/");
-    format!("\"{fwd}\" hook claude-code")
-}
-
 fn is_fastsh_json_hook_item(kind: JsonHookKind, h: &Value) -> bool {
     let cmd = h
         .get("command")
