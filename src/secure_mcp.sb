@@ -28,6 +28,8 @@
     (subpath "/usr/share")
     (subpath "/System/Library"))
 (allow file-read-metadata (path-ancestors (param "ROOT")) (path-ancestors (param "RUNNER")))
+;; Rosetta opens this Apple runtime when running the Intel slice on Apple Silicon.
+(allow file-read-data (literal "/Library/Apple/usr/libexec/oah/libRosettaRuntime"))
 (allow file-read* (literal "/dev/random") (literal "/dev/urandom"))
 (allow file-read* file-write-data (literal "/dev/null"))
 
