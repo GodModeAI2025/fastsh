@@ -15,13 +15,14 @@
 - `fastsh run <cmd> [--cwd <dir>] [--timeout-ms <ms>]`: Run a single command in-process or externally
 - `fastsh batch [cmds...] [--cwd <dir>] [--max-concurrency <n>] [--timeout-ms <ms>] [--stdin]`: Run parallel commands
 - `fastsh doctor`: Check the native command runner, built-ins, `rg` cache, filesystem, and search config
-- `fastsh install [--dry-run] [--root <dir>] [--with-rules] [--no-hooks] [--only <id,...>]`: Install the executable (macOS: `~/.local/bin/fastsh`; Windows: a Start Menu shortcut is also created), patch MCP configs (`.fastsh.bak`), and optionally add `always_on` rules + `PreToolUse` hooks
+- `fastsh install [--dry-run] [--root <dir>] [--with-rules] [--no-hooks] [--only <id,...>]`: Install the executable (macOS: `~/.local/bin/fastsh`; Windows: a Start Menu shortcut is also created), patch MCP configs (`.fastsh.bak`), and optionally add `always_on` rules + `PreToolUse` hooks. Claude Code requires `--only claude-code` and receives no routing rules or hooks.
 - `fastsh uninstall [--dry-run]`: Remove MCP entries, rules, `fastsh` hooks, and `fastsh.lnk`
 - `fastsh update [--check]`: Explicitly check for and apply SHA-256-verified GitHub release updates (never runs automatically)
-- `fastsh hook <antigravity|claude-code|zcode>`: Evaluate `PreToolUse` JSON stdin (`# allow-shell` or `FASTSH_DISABLE_HOOK=1` bypasses)
+- `fastsh hook <antigravity|zcode>` evaluates `PreToolUse` input. The legacy `claude-code` hook returns `{}`. Never retry a native denial through MCP.
 - `fastsh stats [--window 24h|7d|all] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json]`: Print summary from `~/Library/Application Support/fastsh/metrics.jsonl` on macOS or `%LOCALAPPDATA%\fastsh\metrics.jsonl` on Windows
 - `fastsh ui [--port <n>] [--no-open] [--browser] [--from YYYY-MM-DD] [--to YYYY-MM-DD]`: Serve `127.0.0.1` dashboard (also launched on 0-arg double-click)
-- `fastsh mcp [--root <dir>]`: Start stdio MCP server
+- `fastsh mcp [--root <dir>]` starts the standard stdio MCP server. Native Claude Code deny rules do not carry into MCP.
+- `fastsh mcp --secure --root <project>` runs read-only and offline on macOS. Claude Code setup requires `--only claude-code --root <project>`.
 
 ## MCP Tools (`0` `anyOf`/`oneOf`)
 

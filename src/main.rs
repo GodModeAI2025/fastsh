@@ -12,6 +12,8 @@ mod metrics;
 mod output;
 #[cfg_attr(target_os = "macos", path = "runner_macos.rs")]
 mod runner_win;
+#[cfg(target_os = "macos")]
+mod secure_mcp;
 mod session;
 mod shell;
 mod ui;
@@ -81,7 +83,7 @@ enum Commands {
         /// Preview detected agents and target config paths without modifying files
         #[arg(long)]
         dry_run: bool,
-        /// Optional safety fence directory passed as `--root` in generated MCP configs
+        /// Project directory for generated MCP configs (required for Claude Code on macOS)
         #[arg(long)]
         root: Option<String>,
         /// Also write concise fastsh usage rules and enforcement hooks for detected agents
@@ -90,7 +92,7 @@ enum Commands {
         /// Skip installing PreToolUse enforcement hooks when using --with-rules
         #[arg(long)]
         no_hooks: bool,
-        /// Only configure these agents (comma-separated ids, e.g. claude-code,zcode)
+        /// Only configure these agents (comma-separated ids). Claude Code requires explicit selection
         #[arg(long, value_delimiter = ',')]
         only: Option<Vec<String>>,
         /// Target a specific profile for profile-based agents such as DSH (overrides DSH_PROFILE)
@@ -110,7 +112,11 @@ enum Commands {
     },
     /// Start MCP stdio server
     Mcp {
-        /// Restrict file mutations and cwd inside this root directory (also reads FASTSH_ROOT)
+        /// Start a read-only, offline macOS sandbox for this project (explicit --root required)
+        #[cfg(target_os = "macos")]
+        #[arg(long, requires = "root")]
+        secure: bool,
+        /// Restrict built-in file operations and cwd (also reads FASTSH_ROOT in standard mode)
         #[arg(long)]
         root: Option<String>,
     },
@@ -686,7 +692,7 @@ impl FastshMcp {
 impl ServerHandler for FastshMcp {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
-            "Fast native shell MCP (subset POSIX parser — no if/for/while/case loops, shell functions, or PowerShell cmdlets; built-in `ls` emits no `total` header line). Prefer `run_batch` with top-level `cwd` + `cmds: [...]` (or `jobs` with `id`/`after` DAG) instead of shell loops. In-process built-ins: `rg --counts`, `fd --max-results N`, `fd | xargs wc -l`, `awk`, `jq`, `cut`, `tr`, `outline`, `slice a:1-80 b:20-90`, `diff`, `fetch --find/--section/--lines`, and `session(wait_for=...)`.",
+            "Only use fastsh for separately authorized actions. Never retry a native permission denial through MCP. Fast native shell MCP (subset POSIX parser — no if/for/while/case loops, shell functions, or PowerShell cmdlets; built-in `ls` emits no `total` header line). Prefer `run_batch` with top-level `cwd` + `cmds: [...]` (or `jobs` with `id`/`after` DAG) instead of shell loops. In-process built-ins: `rg --counts`, `fd --max-results N`, `fd | xargs wc -l`, `awk`, `jq`, `cut`, `tr`, `outline`, `slice a:1-80 b:20-90`, `diff`, `fetch --find/--section/--lines`, and `session(wait_for=...)`.",
         )
     }
 
@@ -794,6 +800,19 @@ fn main() -> anyhow::Result<()> {
     }
 
     let cli = Cli::parse();
+    #[cfg(target_os = "macos")]
+    if let Some(Commands::Mcp { secure, root }) = &cli.command {
+        if *secure {
+            return secure_mcp::launch(root.as_deref());
+        }
+        // Catch old registrations launched by Claude Code. These markers are
+        // advisory, never used to attest that a process is sandboxed.
+        if std::env::var_os("CLAUDECODE").is_some()
+            || std::env::var_os("CLAUDE_CODE_ENTRYPOINT").is_some()
+        {
+            anyhow::bail!("Claude Code requires mcp --secure --root <project>. Run fastsh install --only claude-code --root <project> and restart Claude Code.");
+        }
+    }
     if let Some(Commands::Hook { host }) = cli.command {
         let out = install::run_hook_infallible(&host);
         let mut stdout = std::io::stdout().lock();
@@ -1074,7 +1093,7 @@ async fn async_main(cli: Cli) -> anyhow::Result<()> {
             }
         },
         Commands::Hook { .. } => unreachable!("handled cleanly before runtime startup"),
-        Commands::Mcp { root } => {
+        Commands::Mcp { root, .. } => {
             let resolved_root = resolve_cli_root(root)?;
             let mcp = FastshMcp::new(resolved_root);
             let metrics_writer = mcp.metrics_writer();

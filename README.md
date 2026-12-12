@@ -2,6 +2,14 @@
 
 fastsh is a local command runner and stdio MCP server for Windows and macOS.
 
+> [!IMPORTANT]
+> **Claude Code runs local MCP servers outside its Bash sandbox.** A deny rule for
+> `Bash`, `Read` or `Edit` does not restrict a fastsh tool call. Use native tools
+> and [disable fastsh](docs/AGENT_SETUP.md#claude-code) if you rely on those rules.
+> Claude Code requires explicit setup. On macOS, the installer selects
+> [read-only, offline Secure Mode](docs/AGENT_SETUP.md#macos-secure-mode) for one project.
+> Existing registrations need a separate update.
+
 ## Quick start
 
 | Platform | Package | First check |
@@ -32,16 +40,23 @@ cd "fastsh for Mac"
 ./fastsh install --dry-run
 ```
 
-To configure a detected client, for example Claude Code, run
-`./fastsh install --only claude-code` and restart the client. The installer
+For Claude Code, preview the selected project and then apply the same command
+without `--dry-run`. Replace the sample path with your project directory.
+
+```sh
+./fastsh install --only claude-code --root "/absolute/path/to/your/project" --dry-run
+```
+
+Restart Claude Code inside that project. The installer
 copies the executable to `~/.local/bin/fastsh`. Preview removal with
 `./fastsh uninstall --dry-run`. Running `./fastsh uninstall` removes managed client
 entries. The installed binary and local usage data remain on disk.
 
 For manual setup, use the full installed path as the client's `command`.
 Running `printf '%s\n' "$HOME/.local/bin/fastsh"` gives the value to paste.
-Supply `mcp`, `--root`, and the absolute project directory as three separate
-arguments. This also works for paths containing spaces and for GUI clients with
+For [Claude Code](docs/AGENT_SETUP.md#macos-secure-mode), pass `mcp`, `--secure`,
+`--root` and the absolute project directory as four separate arguments.
+This also works for paths containing spaces and for GUI clients with
 a different `PATH` from Terminal. If you move the executable, update the client
 configuration. See the [agent setup guide](docs/AGENT_SETUP.md).
 
@@ -79,8 +94,9 @@ run the diagnostics and preview which client settings the installer would change
 & $exe install --dry-run
 ```
 
-To configure just Claude Code, run `& $exe install --only claude-code` and
-restart the client. The Windows installer also creates a Start Menu shortcut.
+On Windows, `& $exe install --only claude-code` opts into a server with your
+Windows account's permissions. Review [the implications](docs/AGENT_SETUP.md#claude-code)
+before enabling it. The Windows installer also creates a Start Menu shortcut.
 Unsigned downloads may trigger SmartScreen.
 
 ---
@@ -173,7 +189,8 @@ missing from your shell's `PATH`.
 ### Client settings, updates and command output
 
 - **Client configuration.** Use `install --dry-run` to see which clients were
-  detected. Choose clients with `--only`, for example `--only claude-code,codex`.
+  detected. Choose clients with `--only`, for example `--only cursor,codex`.
+  Claude Code requires explicit selection and never receives routing rules or hooks.
   The installer backs up modified configurations and preserves unrelated MCP
   entries. Add `--with-rules` for supported clients' usage rules and hooks,
   or combine it with `--no-hooks` to install rules alone.
@@ -191,11 +208,13 @@ missing from your shell's `PATH`.
 
 ## Security on both platforms
 
-- **Workspace access.** Set `--root` or `FASTSH_ROOT` to restrict the working
+- **macOS Secure Mode.** `mcp --secure --root <project>` isolates the server and
+  its children in a read-only sandbox with no network. [Review the limits](SECURITY.md#macos-secure-mode).
+- **Standard mode.** Set `--root` or `FASTSH_ROOT` to restrict the working
   directory and built-in file operations, including reads, writes and redirects.
   External programs still run with your account's permissions and can access
   the network. Use a separate, suitably isolated environment for untrusted code.
-- **Web access and proxies.** On macOS and Windows, `fetch` reads `HTTP_PROXY`,
+- **Web access and proxies.** In standard mode, `fetch` reads `HTTP_PROXY`,
   `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY`. Windows also checks WinINET if
   no proxy is set in the environment. Direct fetches allow loopback by default
   and can use explicitly permitted ranges in `FASTSH_SSRF_ALLOW_CIDRS`.

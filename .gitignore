@@ -15,6 +15,9 @@
 *.log
 fastsh-out-*.txt
 
+# Python verification scripts
+__pycache__/
+
 # OS & editor junk
 .DS_Store
 Thumbs.db

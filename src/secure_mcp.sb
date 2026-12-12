@@ -1,0 +1,44 @@
+;; fastsh Secure Mode. Both the stdio server and descendants run in this
+;; sandbox. ROOT and RUNNER are data passed with -D, never profile source.
+(version 1)
+(deny default (with no-log))
+
+;; dyld opens / during startup. This grants no files below it.
+(allow file-read* (literal "/"))
+(allow process-fork)
+(allow signal (target same-sandbox))
+(allow process-info* (target same-sandbox))
+(allow sysctl-read
+    (sysctl-name "hw.ncpu")
+    (sysctl-name "hw.activecpu")
+    (sysctl-name "hw.logicalcpu")
+    (sysctl-name "hw.pagesize")
+    (sysctl-name "hw.pagesize_compat")
+    (sysctl-name "kern.osrelease")
+    (sysctl-name "kern.argmax"))
+(allow process-exec
+    (literal (param "RUNNER"))
+    (subpath "/bin")
+    (subpath "/usr/bin"))
+(allow file-read* file-map-executable
+    (literal (param "RUNNER"))
+    (subpath "/bin")
+    (subpath "/usr/bin")
+    (subpath "/usr/lib")
+    (subpath "/usr/share")
+    (subpath "/System/Library"))
+(allow file-read-metadata (path-ancestors (param "ROOT")) (path-ancestors (param "RUNNER")))
+(allow file-read* (literal "/dev/random") (literal "/dev/urandom"))
+(allow file-read* file-write-data (literal "/dev/null"))
+
+;; There are deliberately no network permissions or writable temp directories.
+(allow file-read* (subpath (param "ROOT")))
+
+;; Common secret-bearing names, including nested and mixed-case paths.
+;; Treat the rest of the selected project as readable.
+(deny file-read* (with no-log)
+    (regex #"/\.[eE][nN][vV]([rR][cC])?([./]|$)")
+    (regex #"/\.([sS][sS][hH]|[aA][wW][sS]|[gG][nN][uU][pP][gG]|[gG][iI][tT]|[cC][lL][aA][uU][dD][eE]|[cC][oO][dD][eE][xX])(/|$)")
+    (regex #"/\.([nN][pP][mM][rR][cC]|[nN][eE][tT][rR][cC]|[pP][yY][pP][iI][rR][cC]|[cC][lL][aA][uU][dD][eE]\.[jJ][sS][oO][nN])($|\.)")
+    (regex #"/[iI][dD]_([rR][sS][aA]|[eE][dD]25519|[dD][sS][aA]|[eE][cC][dD][sS][aA])($|\.)")
+    (regex #"\.([pP][eE][mM]|[kK][eE][yY]|[pP]12|[pP][fF][xX])$"))

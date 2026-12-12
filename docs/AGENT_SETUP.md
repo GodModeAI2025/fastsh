@@ -6,12 +6,79 @@
 
 ## 1. Auto-Install & Uninstall
 
+### Claude Code
+
+Claude Code starts [local MCP servers outside its Bash sandbox](https://code.claude.com/docs/en/sandboxing).
+Approving `run`, `run_batch` or `session` grants access to a separate command runner.
+A native `Bash`, `Read` or `Edit` deny rule does not follow a command into fastsh.
+Never retry a denied native action through MCP.
+
+**To keep native permissions in control**, leave fastsh disabled. For a server
+named `fastsh`, merge the following entry into your [user or managed settings](https://code.claude.com/docs/en/managed-mcp)
+and restart Claude Code. Keep existing entries and use the exact registered name.
+
+```json
+{
+  "deniedMcpServers": [{ "serverName": "fastsh" }]
+}
+```
+
+To deny tool calls while allowing server startup, add `"mcp__fastsh__*"` to
+`permissions.deny` instead. See [MCP tool permissions](https://code.claude.com/docs/en/permissions#mcp).
+
+**Installation and upgrades.** A general install skips Claude Code and leaves
+old registrations in place. Selecting `--only claude-code` updates the user-level
+entry in `.claude.json` if detected. A non-stdio entry named `fastsh` stops
+installation before any write. Resolve the name conflict before trying again.
+Even with `--with-rules`, fastsh adds no
+Claude routing rule or hook. An explicit update backs up and removes a matching
+legacy `rules/fastsh.md`. Review edited rules and old `PreToolUse` entries
+yourself. The updated `fastsh hook claude-code` returns `{}` so Claude makes
+its own permission decision. Other copies of the old executable can still
+enforce old behavior. Check for project and plugin registrations as well.
+
+On **Windows**, `fastsh.exe install --only claude-code` opts into a server with
+your Windows account's permissions. `--root` alone limits built-ins and the
+working directory. It cannot isolate external programs or block network access.
+
+### macOS Secure Mode
+
+Use a build whose `fastsh mcp --help` lists `--secure`. From the extracted
+folder or the release build directory, substitute one trusted project path.
+
+```sh
+project="/absolute/path/to/your/project"
+./fastsh install --dry-run --only claude-code --root "$project"
+./fastsh install --only claude-code --root "$project"
+```
+
+Restart Claude Code **inside that project**. Check the user registration
+in `.claude.json`. Its command should be the absolute path to the installed
+fastsh and its arguments should have this form, also for manual setup.
+
+```json
+["mcp", "--secure", "--root", "/absolute/path/to/your/project"]
+```
+
+The installer saves the canonical path. This user-level registration selects
+one project at a time. Launches from outside it fail. Re-run setup to change
+projects. `FASTSH_ROOT` alone cannot enable Secure Mode. The current build also
+refuses plain `mcp` launches when it sees Claude Code's `CLAUDECODE` or
+`CLAUDE_CODE_ENTRYPOINT` marker. Wrappers can omit those markers, so always
+check the arguments.
+
+The server and its children run in a separate read-only macOS sandbox.
+Searches and inspection work. Edits, network connections including loopback,
+web tools, temporary spill files and many build tasks will fail. Only the
+runner and system programs under `/bin` and `/usr/bin` can execute. Keep
+secrets out of the selected project. [See the exact limits](../SECURITY.md#macos-secure-mode).
+
 ### macOS
 
 Follow the [macOS installation guide](../README.md#macos-installation) to verify
 and unpack the universal ZIP. From the extracted folder, run
 `./fastsh install --dry-run` to see which configuration files would change.
-Use `./fastsh install --only claude-code` to configure just that client.
+For Claude Code, follow the [Secure Mode setup](#macos-secure-mode).
 The client starts the executable at its absolute installed path, including any
 spaces. No shell profile changes are needed. Restart the client after installation.
 
@@ -26,13 +93,13 @@ spaces. No shell profile changes are needed. Restart the client after installati
 
 # Optional variants: rules without PreToolUse hooks, only specific agents, or built-ins fenced to one repo
 .\fastsh-windows-x86_64.exe install --with-rules --no-hooks
-.\fastsh-windows-x86_64.exe install --only claude-code,devin --with-rules
+.\fastsh-windows-x86_64.exe install --only codex,devin --with-rules
 .\fastsh-windows-x86_64.exe install --root C:\my\repo --with-rules
 ```
 
 Restart your client (or reload MCP servers), then run `fastsh doctor`.
 
-- **Enforced by `--with-rules`:** Writes task-based usage rules for Antigravity (`trigger: always_on`), Claude Code, Codex CLI, ZCode, DSH, Grok, Hermes (`SOUL.md`), OpenCode, Oh-My-Pi, Pi, OpenClaw (`workspace/AGENTS.md`), MiniMax Code, Kimi Code, Copilot CLI (`copilot-instructions.md`), CodeBuddy / WorkBuddy Code (`CODEBUDDY.md`), Qoder CLI, and Strata (`data/agent/home/AGENTS.md`), plus `PreToolUse` hooks/guards (`hooks.json`, `settings.json`, `.zcode/cli/config.json`, `fastsh-guard.mjs` + `cordis.patch.yml` for DSH/Strata, or `extensions/fastsh-guard.ts` for Oh-My-Pi/Pi) calling `fastsh hook <antigravity|claude-code|zcode>` (or in-process guards for DSH/Strata/Oh-My-Pi/Pi) to prevent accidental PowerShell/Bash fallbacks. Rules and hooks are installed only when `fastsh` MCP is detected and configured for that host (`# allow-shell` guidance is emitted only when hooks are enabled), and hooks fail open (`ask` / `{}`) if `fastsh` MCP is unconfigured, on missing binary, daemons, `FASTSH_DISABLE_HOOK=1`, or commands containing `# allow-shell`.
+- **Optional rules and hooks.** `--with-rules` writes task-based usage rules for Antigravity (`trigger: always_on`), Codex CLI, ZCode, DSH, Grok, Hermes (`SOUL.md`), OpenCode, Oh-My-Pi, Pi, OpenClaw (`workspace/AGENTS.md`), MiniMax Code, Kimi Code, Copilot CLI (`copilot-instructions.md`), CodeBuddy / WorkBuddy Code (`CODEBUDDY.md`), Qoder CLI, and Strata (`data/agent/home/AGENTS.md`), plus `PreToolUse` hooks/guards (`hooks.json`, `.zcode/cli/config.json`, `fastsh-guard.mjs` + `cordis.patch.yml` for DSH/Strata, or `extensions/fastsh-guard.ts` for Oh-My-Pi/Pi) calling `fastsh hook <antigravity|zcode>` (or in-process guards for DSH/Strata/Oh-My-Pi/Pi) to prevent accidental PowerShell/Bash fallbacks. Rules and hooks are installed only when `fastsh` MCP is detected and configured for that host (`# allow-shell` guidance is emitted only when hooks are enabled), and hooks fail open (`ask` / `{}`) if `fastsh` MCP is unconfigured, on missing binary, daemons, `FASTSH_DISABLE_HOOK=1`, or commands containing `# allow-shell`.
 - **Explicit self-update:** Run `fastsh update --check` to check for a newer GitHub release or `fastsh update` to download, verify against `SHA256SUMS.txt`, and swap in place (never runs automatically; refuses dev/Scoop/winget-managed paths).
 - **Clean uninstall:** Removes `fastsh` MCP entries, installed rules, `fastsh` hook entries, and the Start Menu shortcut (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\fastsh.lnk`):
   ```powershell
@@ -67,7 +134,7 @@ Print `<FASTSH_EXE>` first (`$env:LOCALAPPDATA\fastsh\fastsh.exe` — clients do
 | Client | MCP Config | Rule Placement |
 | --- | --- | --- |
 | **Antigravity** | `%USERPROFILE%\.gemini\config\mcp_config.json` / `.gemini\antigravity\mcp_config.json` | `%USERPROFILE%\.gemini\config\rules\fastsh.md` *(plus `antigravity\global_workflows\fastsh.md` when IDE dir exists)* |
-| **Claude Code** | `%USERPROFILE%\.claude.json` (`claude mcp add fastsh -- "<FASTSH_EXE>" mcp`) | `%USERPROFILE%\.claude\rules\fastsh.md` or `CLAUDE.md` (`CLAUDE_CONFIG_DIR` moves all of these) |
+| **Claude Code** | [Explicit setup](#claude-code) in `.claude.json` | Native rules and hooks stay under user control |
 | **Claude Desktop** | `%APPDATA%\Claude\claude_desktop_config.json` | Project / Custom Instructions |
 | **Cursor** | `%USERPROFILE%\.cursor\mcp.json` or `.cursor/mcp.json` | `.cursor/rules/fastsh.mdc` or `AGENTS.md` |
 | **Devin** | `%APPDATA%\devin\mcp_config.json` *(Desktop & Devin - Next)* | Project / Custom Instructions |
@@ -89,7 +156,7 @@ Print `<FASTSH_EXE>` first (`$env:LOCALAPPDATA\fastsh\fastsh.exe` — clients do
 | **Qoder CLI** | `%QODER_CONFIG_DIR%\settings.json` *(default `%USERPROFILE%\.qoder\settings.json`; standard JSON shape below)* | `%QODER_CONFIG_DIR%\AGENTS.md` |
 | **Strata** | `%STRATA_HOME%\data\agent\home\profiles\web\cordis.patch.yml` *(default `%USERPROFILE%\.strata\...`; embedded DSH `web` profile, Cordis YAML below)* | `%STRATA_HOME%\data\agent\home\AGENTS.md` |
 
-Standard JSON clients (`Antigravity`, `Claude Code`, `Claude Desktop`, `Cursor`, `Devin`, `Windsurf`, `Pi`, `MiniMax Code`, `Kimi Code`, `CodeBuddy`, `Qoder CLI`; add `"--root", "C:\\my\\repo"` to `args` to fence built-ins):
+Standard JSON clients (`Antigravity`, `Claude Desktop`, `Cursor`, `Devin`, `Windsurf`, `Pi`, `MiniMax Code`, `Kimi Code`, `CodeBuddy`, `Qoder CLI`; add `"--root", "C:\\my\\repo"` to `args` to fence built-ins):
 
 ```json
 {

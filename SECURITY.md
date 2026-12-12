@@ -1,8 +1,43 @@
 # Security Policy & Threat Model
 
-`fastsh` is a local developer command runner and MCP server for Windows 10/11 (`x86_64-pc-windows-msvc`). Fixes apply to the latest release on `main`.
+`fastsh` is a local command runner and stdio MCP server for Windows and macOS. Fixes apply to the latest code on `main`.
 
 ---
+
+## Claude Code permissions
+
+Local MCP servers run [outside Claude Code's Bash sandbox](https://code.claude.com/docs/en/sandboxing).
+Claude evaluates [MCP tool permissions](https://code.claude.com/docs/en/permissions#mcp)
+separately. Native deny rules for commands or paths do not constrain operations
+inside fastsh. This applies to every tool, including interactive sessions.
+
+`fastsh install` skips Claude Code unless explicitly selected. It never installs
+a Claude shell redirection hook or usage rule. Existing installations may
+still point to an older binary. [Disable or update them](docs/AGENT_SETUP.md#claude-code)
+before use. Keep the server disabled if a native deny rule must apply.
+
+## macOS Secure Mode
+
+`fastsh mcp --secure --root <project>` starts the whole stdio server under
+`/usr/bin/sandbox-exec` before it accepts requests. The [embedded profile](src/secure_mcp.sb)
+denies access by default and covers built-ins, external processes, both batch
+forms and sessions. The launcher passes the canonical project and executable
+as profile parameters, clears inherited environment variables, marks extra
+descriptors close-on-exec and disables metrics. A missing or rejected sandbox
+stops startup. Apple has deprecated `sandbox-exec` and future systems may
+change or remove it.
+
+- The project, fastsh binary and required system resources are readable.
+  Common credential paths such as `.env`, `.ssh`, `.aws`, `.git`, `.npmrc`
+  and private key extensions are blocked. Directory listings may reveal names.
+  Other names, copied secrets and hard links can still expose data. Choose a
+  narrow project containing only data you are willing to share with the client.
+- Project writes, temporary file creation and network connections are denied.
+  Stdio carries tool results to the client, which can still send them to a model.
+  The sandbox does not limit CPU or memory consumption or authenticate clients.
+- This policy does not import Claude settings. It protects only processes
+  launched with `--secure`. Standard MCP, the CLI and the Windows build retain
+  their normal permissions.
 
 ## What `fastsh` Protects
 
@@ -15,13 +50,13 @@
 | **Verified self-update** | `fastsh update [--check]` is strictly user-invoked (never automatic), pins HTTPS GitHub release hosts, verifies the downloaded binary against `SHA256SUMS.txt` using Windows CNG before atomically replacing the executable, and refuses dev/Scoop/winget paths. | `src/update.rs`, `src/hash_ops.rs` |
 | **Process isolation & cleanup** | External processes spawn via `CreateProcessW` with `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` inside a Win32 Job Object (`KILL_ON_JOB_CLOSE`); child pipe holders close after 150 ms. | `src/runner_win.rs` |
 | **Bounded output & web reads** | Caps text downloads at `2 MiB` and `-o` binaries at `50 MiB`, detects NUL bytes in the first 8 KB, and strips ANSI/OSC escapes before returning output. | `src/web.rs`, `src/output.rs` |
-| **Safe config patching** | `fastsh install` writes `.fastsh.bak` backups, preserves JSONC comments and existing servers/hooks. `fastsh hook` only denies accidental `run_command`/`Bash`/`PowerShell` fallbacks, rejects PowerShell smuggling tokens, and fails open (`ask` / `{}`). | `src/install.rs` |
+| **Safe config patching** | The installer backs up modified configurations, preserves unrelated entries and skips Claude Code unless selected. Legacy Claude hooks return `{}`. | `src/install.rs` |
 
 ---
 
-## Explicit Boundaries (Not an OS Sandbox)
+## Standard mode boundaries
 
-1. **`--root` is not an OS sandbox:** External binaries (`python`, `node`, `git`, `cargo`, `powershell`) run under your normal Windows user token. Do not expose `fastsh mcp` to untrusted callers or repositories without OS isolation (VM, container, or Windows Sandbox).
+1. **`--root` is not an OS sandbox:** External programs run with your user account's permissions. Do not expose `fastsh mcp` to untrusted callers or repositories without OS isolation (VM, container, or Windows Sandbox).
 2. **SSRF exceptions & proxy trust boundary:** Direct `fetch` enforces `LoopbackOnly` (`127.0.0.1`, `localhost`, `[::1]`) so agents can inspect local dev servers while blocking private/IMDS ranges; `FASTSH_SSRF_ALLOW_CIDRS` lets users explicitly allowlist corporate intranet CIDRs on direct `fetch` (never bypassing `Strict` cross-origin redirects or `websearch --fetch`). When a corporate proxy (`HTTPS_PROXY`/`HTTP_PROXY` or Windows WinINET proxy) routes a hop, `fastsh` trusts the configured proxy for target egress (excluding `NO_PROXY` / `<local>`). `SEARXNG_URL` permits user-configured local URLs. No TCP-level IP pinning is performed between DNS check and connect.
 3. **Plaintext local files:** Cached web pages (`%LOCALAPPDATA%\fastsh\cache\web\`, 1-hour reuse TTL), `metrics.jsonl`, `ui-profile\`, and spill files (`%TEMP%\fastsh-out-*.txt`) persist on disk until deleted:
    ```powershell
