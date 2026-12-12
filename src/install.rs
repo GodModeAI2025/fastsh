@@ -1387,6 +1387,21 @@ fn is_mcp_ready(targets: &[AgentTarget], id: &str, dry_run: bool) -> bool {
         .any(|t| t.id == id && t.detected && (dry_run || is_target_configured(t)))
 }
 
+// A remote registration with the same name must never be reported as a
+// successful local install, or removed by a later uninstall.
+fn check_claude_transport(config: &Value) -> Result<(), String> {
+    let Some(server) = config.pointer("/mcpServers/fastsh") else {
+        return Ok(());
+    };
+    if !server.is_object()
+        || server.get("url").is_some()
+        || server.get("type").is_some_and(|kind| kind != "stdio")
+    {
+        return Err("Claude Code already has a non-stdio 'fastsh' server. Review that registration first.".into());
+    }
+    Ok(())
+}
+
 // Older versions owned this entire file. Never infer ownership from a filename
 // or a short marker: users may have added policy text to the generated rule.
 fn is_legacy_claude_rule(path: &Path) -> bool {
@@ -1583,8 +1598,9 @@ pub fn run_install_opts(
         Some(r) => Some(
             crate::shell::resolve_root_dir(r)
                 .map_err(|e| format!("invalid --root '{r}': {e}"))?
-                .to_string_lossy()
-                .into_owned(),
+                .into_os_string()
+                .into_string()
+                .map_err(|_| "--root must be UTF-8".to_string())?,
         ),
         None => None,
     };
@@ -1651,6 +1667,19 @@ pub fn run_install_filtered(
         }
     }
     let allowed = |id: &str| only.map_or(id != "claude-code", |ids| ids.iter().any(|x| x == id));
+    // Validate before copying a binary or changing any selected agent's configuration.
+    #[cfg(target_os = "macos")]
+    let secure_args = if allowed("claude-code") {
+        let project = crate::secure_mcp::project_root(root).map_err(|e| e.to_string())?;
+        vec!["mcp".into(), "--secure".into(), "--root".into(), project]
+    } else {
+        Vec::new()
+    };
+    let targets = detect_targets(homes);
+    if let Some(t) = targets.iter().find(|t| t.id == "claude-code" && t.detected && allowed(t.id)) {
+        let config = read_json_object_or_empty(&t.config_path)?;
+        check_claude_transport(&config)?;
+    }
     let start = Instant::now();
     let target_exe = homes.local_appdata.join("fastsh").join("fastsh.exe");
 
@@ -1719,7 +1748,6 @@ pub fn run_install_filtered(
         args.push(r.to_string());
     }
 
-    let targets = detect_targets(homes);
     let mut detected_count = 0usize;
     let mut succeeded_count = 0usize;
     let mut failed_count = 0usize;
@@ -1744,6 +1772,9 @@ pub fn run_install_filtered(
         detected_count += 1;
         if t.id == "claude-code" {
             out.push_str("  ! Claude Code MCP does not inherit the Bash sandbox or Bash/Read/Edit deny rules.\n");
+            #[cfg(target_os = "macos")]
+            out.push_str("    Secure Mode (--secure) runs read-only and offline inside the selected project.\n");
+            #[cfg(windows)]
             out.push_str("    This Windows server runs with your user permissions. --root is not a process sandbox.\n");
             out.push_str("    No routing rules or hooks will be installed.\n");
             if dry_run {
@@ -1759,6 +1790,9 @@ pub fn run_install_filtered(
             continue;
         }
 
+        let json_args = &args;
+        #[cfg(target_os = "macos")]
+        let json_args = if t.id == "claude-code" { &secure_args } else { json_args };
         let res = match t.kind {
             ConfigKindSpec::JsonServers {
                 path,
@@ -1770,7 +1804,7 @@ pub fn run_install_filtered(
                 shape,
                 ensure_schema_version,
                 &config_exe,
-                &args,
+                json_args,
             ),
             ConfigKindSpec::TomlServers => upsert_codex_toml_config(&t.config_path, &config_exe, &args),
             ConfigKindSpec::DshCordisYaml => upsert_dsh_cordis_yaml(&t.config_path, &config_exe, &args),
@@ -2043,6 +2077,15 @@ pub fn run_uninstall_with_paths(homes: &HomePaths, dry_run: bool) -> Result<Stri
         if !t.config_path.is_file() {
             out.push_str(&format!("  - {:<15} not found ({})\n", t.name, t.config_path.display()));
             continue;
+        }
+        if t.id == "claude-code" {
+            if let Err(e) = read_json_object_or_empty(&t.config_path)
+                .and_then(|config| check_claude_transport(&config))
+            {
+                out.push_str(&format!("  - Claude Code     skipped ({e})\n"));
+                warnings.push(e);
+                continue;
+            }
         }
         if dry_run {
             if matches!(t.kind, ConfigKindSpec::DshCordisYaml) {
@@ -3308,6 +3351,10 @@ fn upsert_json_servers(
         Some(raw) if !strip_bom(raw).trim().is_empty() => parse_json_str(strip_bom(raw).trim())?,
         _ => Value::Object(Map::new()),
     };
+    // Check the actual document being patched as well as the installer preview.
+    if args.get(1).is_some_and(|arg| arg == "--secure") {
+        check_claude_transport(&root_val)?;
+    }
     let root_obj = root_val
         .as_object_mut()
         .ok_or_else(|| "top-level JSON value must be an object".to_string())?;
@@ -4887,6 +4934,27 @@ mod tests {
     }
 
     #[test]
+    fn claude_code_leaves_a_same_named_remote_server_untouched() {
+        let (base, homes) = temp_homes("claude_remote");
+        let binary = std::env::current_exe().unwrap();
+        let config = homes.claude_json_dir.join(".claude.json");
+        let remote = r#"{"mcpServers":{"fastsh":{"type":"http","url":"https://example.invalid/mcp"}}}"#;
+        fs::write(&config, remote).unwrap();
+        let selected = ["claude-code".to_string()];
+        for dry in [true, false] {
+            let error = run_install_filtered(
+                &homes, &binary, dry, base.to_str(), true, false, Some(&selected),
+            ).unwrap_err();
+            assert!(error.contains("stdio"), "{error}");
+            assert_eq!(fs::read_to_string(&config).unwrap(), remote);
+            assert!(!homes.local_appdata.join("fastsh").join("fastsh.exe").exists());
+        }
+        run_uninstall_with_paths(&homes, false).unwrap();
+        assert_eq!(fs::read_to_string(&config).unwrap(), remote);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
     fn claude_code_migrates_generated_rules_and_preserves_user_files() {
         let (base, homes) = temp_homes("claude_legacy");
         let binary = std::env::current_exe().unwrap();
@@ -4939,16 +5007,23 @@ mod tests {
         assert_eq!(fs::read_to_string(&settings).unwrap(), user_settings);
 
         let selected = ["claude-code".to_string()];
+        #[cfg(target_os = "macos")]
+        let base = base.canonicalize().unwrap();
         let root = base.to_str().unwrap();
         let install = |dry, root| {
             run_install_filtered(&homes, &binary, dry, root, true, false, Some(&selected))
         };
+        #[cfg(target_os = "macos")]
+        assert!(install(false, None).unwrap_err().contains("--root"));
         let preview = install(true, Some(root)).unwrap();
         assert!(preview.contains("Claude Code") && preview.contains("deny rules"));
         assert_eq!(fs::read_to_string(&config).unwrap(), "{}");
         install(false, Some(root)).unwrap();
         let cfg = read_json_object_or_empty(&config).unwrap();
         let args = &cfg["mcpServers"]["fastsh"]["args"];
+        #[cfg(target_os = "macos")]
+        assert_eq!(args, &json!(["mcp", "--secure", "--root", root]));
+        #[cfg(windows)]
         assert_eq!(args, &json!(["mcp", "--root", root]));
         assert_eq!(fs::read_to_string(&settings).unwrap(), user_settings);
         for name in ["Bash", "PowerShell"] {
@@ -5979,8 +6054,8 @@ model:
         fs::write(&claude_json, "{corrupt json").unwrap();
         let err = run_install_filtered(
             &homes, &exe, false, base.to_str(), true, false, Some(&["claude-code".into()]),
-        ).expect_err("all detected targets failing must return Err");
-        assert!(err.contains("all 1 detected target(s) failed"), "{err}");
+        ).expect_err("invalid Claude Code JSON must fail before installation");
+        assert!(err.contains("invalid JSON"), "{err}");
         assert!(
             !claude_dir.join("settings.json").exists(),
             "must not write Bash hook when Claude Code MCP config failed"

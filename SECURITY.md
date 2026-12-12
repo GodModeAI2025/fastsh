@@ -16,6 +16,29 @@ a Claude shell redirection hook or usage rule. Existing installations may
 still point to an older binary. [Disable or update them](docs/AGENT_SETUP.md#claude-code)
 before use. Keep the server disabled if a native deny rule must apply.
 
+## macOS Secure Mode
+
+`fastsh mcp --secure --root <project>` starts the whole stdio server under
+`/usr/bin/sandbox-exec` before it accepts requests. The [embedded profile](src/secure_mcp.sb)
+denies access by default and covers built-ins, external processes, both batch
+forms and sessions. The launcher passes the canonical project and executable
+as profile parameters, clears inherited environment variables, marks extra
+descriptors close-on-exec and disables metrics. A missing or rejected sandbox
+stops startup. Apple has deprecated `sandbox-exec` and future systems may
+change or remove it.
+
+- The project, fastsh binary and required system resources are readable.
+  Common credential paths such as `.env`, `.ssh`, `.aws`, `.git`, `.npmrc`
+  and private key extensions are blocked. Directory listings may reveal names.
+  Other names, copied secrets and hard links can still expose data. Choose a
+  narrow project containing only data you are willing to share with the client.
+- Project writes, temporary file creation and network connections are denied.
+  Stdio carries tool results to the client, which can still send them to a model.
+  The sandbox does not limit CPU or memory consumption or authenticate clients.
+- This policy does not import Claude settings. It protects only processes
+  launched with `--secure`. Standard MCP, the CLI and the Windows build retain
+  their normal permissions.
+
 ## What `fastsh` Protects
 
 | Control | Scope | Source |

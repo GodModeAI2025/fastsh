@@ -8,6 +8,7 @@
 > and [disable fastsh](docs/AGENT_SETUP.md#claude-code) if you rely on those rules.
 > General installs now skip Claude Code. Existing registrations remain active.
 > On Windows, opt in only if you trust the server with your account's permissions.
+> The [macOS Secure Mode](docs/AGENT_SETUP.md#macos-secure-mode) integration requires a native macOS build.
 
 ---
 

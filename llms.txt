@@ -21,7 +21,8 @@
 - `fastsh hook <antigravity|zcode>` evaluates `PreToolUse` input. The legacy `claude-code` hook returns `{}`. Never retry a native denial through MCP.
 - `fastsh stats [--window 24h|7d|all] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json]`: Print summary from `%LOCALAPPDATA%\fastsh\metrics.jsonl`
 - `fastsh ui [--port <n>] [--no-open] [--browser] [--from YYYY-MM-DD] [--to YYYY-MM-DD]`: Serve `127.0.0.1` dashboard (also launched on 0-arg double-click)
-- `fastsh mcp [--root <dir>]`: Start stdio MCP server
+- `fastsh mcp [--root <dir>]` starts the standard stdio MCP server. Native Claude Code deny rules do not carry into MCP.
+- `fastsh mcp --secure --root <project>` runs read-only and offline on macOS. Claude Code setup requires `--only claude-code --root <project>`.
 
 ## MCP Tools (`0` `anyOf`/`oneOf`)
 

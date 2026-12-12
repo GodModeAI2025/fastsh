@@ -11,6 +11,8 @@ mod install;
 mod metrics;
 mod output;
 mod runner_win;
+#[cfg(target_os = "macos")]
+mod secure_mcp;
 mod session;
 mod shell;
 mod ui;
@@ -80,7 +82,7 @@ enum Commands {
         /// Preview detected agents and target config paths without modifying files
         #[arg(long)]
         dry_run: bool,
-        /// Optional safety fence directory passed as `--root` in generated MCP configs
+        /// Project directory for generated MCP configs (required for Claude Code on macOS)
         #[arg(long)]
         root: Option<String>,
         /// Also write concise fastsh usage rules and enforcement hooks for detected agents
@@ -109,7 +111,11 @@ enum Commands {
     },
     /// Start MCP stdio server
     Mcp {
-        /// Restrict file mutations and cwd inside this root directory (also reads FASTSH_ROOT)
+        /// Start a read-only, offline macOS sandbox for this project (explicit --root required)
+        #[cfg(target_os = "macos")]
+        #[arg(long, requires = "root")]
+        secure: bool,
+        /// Restrict built-in file operations and cwd (also reads FASTSH_ROOT in standard mode)
         #[arg(long)]
         root: Option<String>,
     },
@@ -790,6 +796,19 @@ fn main() -> anyhow::Result<()> {
     }
 
     let cli = Cli::parse();
+    #[cfg(target_os = "macos")]
+    if let Some(Commands::Mcp { secure, root }) = &cli.command {
+        if *secure {
+            return secure_mcp::launch(root.as_deref());
+        }
+        // Catch old registrations launched by Claude Code. These markers are
+        // advisory, never used to attest that a process is sandboxed.
+        if std::env::var_os("CLAUDECODE").is_some()
+            || std::env::var_os("CLAUDE_CODE_ENTRYPOINT").is_some()
+        {
+            anyhow::bail!("Claude Code requires mcp --secure --root <project>. Run fastsh install --only claude-code --root <project> and restart Claude Code.");
+        }
+    }
     if let Some(Commands::Hook { host }) = cli.command {
         let out = install::run_hook_infallible(&host);
         let mut stdout = std::io::stdout().lock();
@@ -1070,7 +1089,7 @@ async fn async_main(cli: Cli) -> anyhow::Result<()> {
             }
         },
         Commands::Hook { .. } => unreachable!("handled cleanly before runtime startup"),
-        Commands::Mcp { root } => {
+        Commands::Mcp { root, .. } => {
             let resolved_root = resolve_cli_root(root)?;
             let mcp = FastshMcp::new(resolved_root);
             let metrics_writer = mcp.metrics_writer();

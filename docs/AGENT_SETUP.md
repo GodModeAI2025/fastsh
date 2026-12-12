@@ -28,7 +28,9 @@ To deny tool calls while allowing server startup, add `"mcp__fastsh__*"` to
 
 **Installation and upgrades.** A general install skips Claude Code and leaves
 old registrations in place. Selecting `--only claude-code` updates the user-level
-entry in `.claude.json` if detected. Even with `--with-rules`, fastsh adds no
+entry in `.claude.json` if detected. A non-stdio entry named `fastsh` stops
+installation before any write. Resolve the name conflict before trying again.
+Even with `--with-rules`, fastsh adds no
 Claude routing rule or hook. An explicit update backs up and removes a matching
 legacy `rules/fastsh.md`. Review edited rules and old `PreToolUse` entries
 yourself. The updated `fastsh hook claude-code` returns `{}` so Claude makes
@@ -38,6 +40,38 @@ enforce old behavior. Check for project and plugin registrations as well.
 On **Windows**, `fastsh.exe install --only claude-code` opts into a server with
 your Windows account's permissions. `--root` alone limits built-ins and the
 working directory. It cannot isolate external programs or block network access.
+
+### macOS Secure Mode
+
+Use a build whose `fastsh mcp --help` lists `--secure`. From the extracted
+folder or the release build directory, substitute one trusted project path.
+
+```sh
+project="/absolute/path/to/your/project"
+./fastsh install --dry-run --only claude-code --root "$project"
+./fastsh install --only claude-code --root "$project"
+```
+
+Restart Claude Code **inside that project**. Check the user registration
+in `.claude.json`. Its command should be the absolute path to the installed
+fastsh and its arguments should have this form, also for manual setup.
+
+```json
+["mcp", "--secure", "--root", "/absolute/path/to/your/project"]
+```
+
+The installer saves the canonical path. This user-level registration selects
+one project at a time. Launches from outside it fail. Re-run setup to change
+projects. `FASTSH_ROOT` alone cannot enable Secure Mode. The current build also
+refuses plain `mcp` launches when it sees Claude Code's `CLAUDECODE` or
+`CLAUDE_CODE_ENTRYPOINT` marker. Wrappers can omit those markers, so always
+check the arguments.
+
+The server and its children run in a separate read-only macOS sandbox.
+Searches and inspection work. Edits, network connections including loopback,
+web tools, temporary spill files and many build tasks will fail. Only the
+runner and system programs under `/bin` and `/usr/bin` can execute. Keep
+secrets out of the selected project. [See the exact limits](../SECURITY.md#macos-secure-mode).
 
 ```powershell
 # Preview detected agents, config paths, and Start Menu shortcut without editing disk
