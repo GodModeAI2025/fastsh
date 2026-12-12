@@ -89,7 +89,7 @@ enum Commands {
         /// Skip installing PreToolUse enforcement hooks when using --with-rules
         #[arg(long)]
         no_hooks: bool,
-        /// Only configure these agents (comma-separated ids, e.g. claude-code,zcode)
+        /// Only configure these agents (comma-separated ids). Claude Code requires explicit selection
         #[arg(long, value_delimiter = ',')]
         only: Option<Vec<String>>,
         /// Target a specific profile for profile-based agents such as DSH (overrides DSH_PROFILE)
@@ -682,7 +682,7 @@ impl FastshMcp {
 impl ServerHandler for FastshMcp {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
-            "Fast cached Windows shell MCP (subset POSIX parser — no if/for/while/case loops, shell functions, or PowerShell cmdlets; built-in `ls` emits no `total` header line). Prefer `run_batch` with top-level `cwd` + `cmds: [...]` (or `jobs` with `id`/`after` DAG) instead of shell loops. In-process built-ins: `rg --counts`, `fd --max-results N`, `fd | xargs wc -l`, `awk`, `jq`, `cut`, `tr`, `outline`, `slice a:1-80 b:20-90`, `diff`, `fetch --find/--section/--lines`, and `session(wait_for=...)`.",
+            "Only use fastsh for separately authorized actions. Never retry a native permission denial through MCP. Fast cached Windows shell MCP (subset POSIX parser — no if/for/while/case loops, shell functions, or PowerShell cmdlets; built-in `ls` emits no `total` header line). Prefer `run_batch` with top-level `cwd` + `cmds: [...]` (or `jobs` with `id`/`after` DAG) instead of shell loops. In-process built-ins: `rg --counts`, `fd --max-results N`, `fd | xargs wc -l`, `awk`, `jq`, `cut`, `tr`, `outline`, `slice a:1-80 b:20-90`, `diff`, `fetch --find/--section/--lines`, and `session(wait_for=...)`.",
         )
     }
 

@@ -6,6 +6,9 @@ Guide for coding agents using `fastsh` MCP or modifying this repository.
 
 ## 1. Using `fastsh` MCP
 
+Claude Code requires explicit registration. Keep native tool denials in force.
+Never route a denied operation through MCP. [See the setup guide](docs/AGENT_SETUP.md#claude-code).
+
 Strictly **3 tools** (zero `anyOf`/`oneOf`):
 
 | Tool | Use | Key Parameters & Defaults |

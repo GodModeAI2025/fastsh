@@ -928,14 +928,7 @@ fn deny_json(host: HookHost) -> String {
             "reason": "Blocked by fastsh hook: use call_mcp_tool with ServerName \"fastsh\" (run, run_batch, or session) instead of built-in run_command. In subagents or /swarm workers without MCP tools, run `fastsh run \"<cmd>\"` or `fastsh batch --cwd \"<dir>\" \"<cmd1>\" \"<cmd2>\"` (supports `--stdin`, or invoke via `& \"$env:LOCALAPPDATA\\fastsh\\fastsh.exe\"`). Include `# allow-shell` for shell loops/PowerShell cmdlets, long-running (>30s) tasks, interactive TTYs, host-only shell env, or fallback after `shell parse error`."
         }))
         .unwrap_or_else(|_| r#"{"decision":"deny","reason":"Use fastsh MCP instead of run_command."}"#.to_string()),
-        HookHost::ClaudeCode => serde_json::to_string(&json!({
-            "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": "Blocked by fastsh hook: use fastsh MCP (`mcp__fastsh__run`, `mcp__fastsh__run_batch`, or `mcp__fastsh__session`) instead of built-in Bash/PowerShell. Include `# allow-shell` (or `run_in_background: true`) for shell loops/PowerShell cmdlets, long-running (>30s) tasks, interactive TTYs, or fallback after `shell parse error`."
-            }
-        }))
-        .unwrap_or_else(|_| "{}".to_string()),
+        HookHost::ClaudeCode => allow_json(host),
         HookHost::Zcode => serde_json::to_string(&json!({
             "hookSpecificOutput": {
                 "hookEventName": "PreToolUse",
@@ -1195,7 +1188,9 @@ fn evaluate_pre_tool_use_hook_with_homes(
     stdin_json: &str,
     homes: Option<&HomePaths>,
 ) -> String {
-    if is_hook_disabled() {
+    // Older versions installed a Bash/PowerShell hook. Keep its entry point inert:
+    // redirecting a denied native tool to MCP would change the permission boundary.
+    if host == HookHost::ClaudeCode || is_hook_disabled() {
         return allow_json(host);
     }
     if !homes.is_some_and(|h| is_hook_host_configured(host, h)) {
@@ -1231,18 +1226,14 @@ fn evaluate_pre_tool_use_hook_with_homes(
                 .unwrap_or(false);
             (name, cmd, daemon)
         }
-        HookHost::ClaudeCode | HookHost::Zcode => {
+        HookHost::ClaudeCode => return allow_json(host),
+        HookHost::Zcode => {
             let name = val
                 .get("tool_name")
                 .or_else(|| val.get("toolName"))
                 .and_then(|v| v.as_str());
             if let Some(n) = name {
-                let is_shell_tool = match host {
-                    HookHost::ClaudeCode => matches!(n, "Bash" | "PowerShell"),
-                    HookHost::Zcode => n == "Bash",
-                    HookHost::Antigravity => unreachable!(),
-                };
-                if !is_shell_tool {
+                if n != "Bash" {
                     return allow_json(host);
                 }
             }
@@ -1396,6 +1387,41 @@ fn is_mcp_ready(targets: &[AgentTarget], id: &str, dry_run: bool) -> bool {
         .any(|t| t.id == id && t.detected && (dry_run || is_target_configured(t)))
 }
 
+// Older versions owned this entire file. Never infer ownership from a filename
+// or a short marker: users may have added policy text to the generated rule.
+fn is_legacy_claude_rule(path: &Path) -> bool {
+    if !path.is_file() || path.is_symlink() {
+        return false;
+    }
+    let Ok(raw) = fs::read_to_string(path) else {
+        return false;
+    };
+    let text = strip_bom(&raw).replace("\r\n", "\n");
+    [false, true].into_iter().any(|hooks| {
+        text == render_rule_content(false, RuleNaming::DoubleUnderscore, hooks)
+    })
+}
+
+fn retire_claude_rule(homes: &HomePaths, dry_run: bool, out: &mut String) {
+    let path = homes.claude_config_dir.join("rules/fastsh.md");
+    if !is_legacy_claude_rule(&path) {
+        if path.exists() {
+            out.push_str(&format!("    Review existing rules in {} (unchanged).\n", path.display()));
+        }
+        return;
+    }
+    if dry_run {
+        out.push_str(&format!("    would remove legacy routing rule {}\n", path.display()));
+        return;
+    }
+    let result = ensure_backup(&path).and_then(|_| remove_standalone_file(&path, None));
+    match result {
+        Ok(true) => out.push_str(&format!("    removed legacy routing rule {}\n", path.display())),
+        Ok(false) => {}
+        Err(e) => out.push_str(&format!("    Review legacy rule {}: {e}\n", path.display())),
+    }
+}
+
 fn detect_rule_targets(
     homes: &HomePaths,
     targets: &[AgentTarget],
@@ -1411,6 +1437,9 @@ fn detect_rule_targets(
         let include_allow_shell = !no_hooks && spec.hook.is_some();
         for r in spec.rules {
             let path = homes.join_rel(r.base, r.rel_path);
+            if spec.id == "claude-code" && !is_legacy_claude_rule(&path) {
+                continue;
+            }
             let dir_ok = r
                 .requires_dir
                 .is_none_or(|(base, segs)| homes.join_rel(base, segs).is_dir());
@@ -1602,7 +1631,7 @@ pub fn agent_ids() -> Vec<&'static str> {
     AGENTS.iter().map(|a| a.id).collect()
 }
 
-/// [`run_install_with_opts`] limited to the agent ids in `only` (all agents when `None`):
+/// A general install skips Claude Code. Only an explicit selection opts it into MCP.
 /// MCP configs, usage rules, and enforcement hooks of other agents are left untouched.
 pub fn run_install_filtered(
     homes: &HomePaths,
@@ -1621,7 +1650,7 @@ pub fn run_install_filtered(
             ));
         }
     }
-    let allowed = |id: &str| only.is_none_or(|ids| ids.iter().any(|x| x == id));
+    let allowed = |id: &str| only.map_or(id != "claude-code", |ids| ids.iter().any(|x| x == id));
     let start = Instant::now();
     let target_exe = homes.local_appdata.join("fastsh").join("fastsh.exe");
 
@@ -1698,7 +1727,14 @@ pub fn run_install_filtered(
 
     for t in &targets {
         if !allowed(t.id) {
-            out.push_str(&format!("  - {:<15} skipped (not in --only)\n", t.name));
+            if only.is_none() {
+                if t.detected {
+                    out.push_str("  - Claude Code     skipped (opt in with --only claude-code). Existing entries are unchanged.\n");
+                    out.push_str("    Local MCP servers run outside Claude Code's Bash sandbox. Native tool deny rules do not carry over.\n");
+                }
+            } else {
+                out.push_str(&format!("  - {:<15} skipped (not in --only)\n", t.name));
+            }
             continue;
         }
         if !t.detected {
@@ -1706,6 +1742,14 @@ pub fn run_install_filtered(
             continue;
         }
         detected_count += 1;
+        if t.id == "claude-code" {
+            out.push_str("  ! Claude Code MCP does not inherit the Bash sandbox or Bash/Read/Edit deny rules.\n");
+            out.push_str("    This Windows server runs with your user permissions. --root is not a process sandbox.\n");
+            out.push_str("    No routing rules or hooks will be installed.\n");
+            if dry_run {
+                retire_claude_rule(homes, true, &mut out);
+            }
+        }
         if dry_run {
             out.push_str(&format!(
                 "  ✔ {:<15} would update {}\n",
@@ -1737,6 +1781,9 @@ pub fn run_install_filtered(
         match res {
             Ok(backed_up) => {
                 succeeded_count += 1;
+                if t.id == "claude-code" {
+                    retire_claude_rule(homes, false, &mut out);
+                }
                 let bak_note = if backed_up { " (backup saved)" } else { "" };
                 out.push_str(&format!(
                     "  ✔ {:<15} updated {}{}\n",
@@ -1758,10 +1805,10 @@ pub fn run_install_filtered(
     }
 
     if detected_count == 0 {
-        out.push_str("\nNo supported AI agent config directories detected.\n");
+        out.push_str("\nNo selected AI agent configurations detected.\n");
     } else if dry_run || succeeded_count > 0 {
         out.push_str("\nRestart your AI agent (or reload MCP servers) to activate `fastsh`.\n");
-        if !with_rules {
+        if !with_rules && only.is_none_or(|ids| ids.iter().any(|id| id != "claude-code")) {
             out.push_str(
                 "Tip: Run `fastsh install --with-rules` so supported agents (including Codex CLI) prefer `fastsh` over their built-in shell.\n",
             );
@@ -1769,7 +1816,8 @@ pub fn run_install_filtered(
     }
     if with_rules {
         let mut rules = detect_rule_targets(homes, &targets, dry_run, no_hooks);
-        rules.retain(|r| allowed(r.agent()));
+        // Claude Code's legacy rules and hook are tracked for uninstall only.
+        rules.retain(|r| r.agent() != "claude-code" && allowed(r.agent()));
         if rules.iter().any(|r| match r {
             RuleTarget::Standalone { detected, .. } | RuleTarget::MarkedBlock { detected, .. } => {
                 *detected
@@ -1839,7 +1887,7 @@ pub fn run_install_filtered(
         }
 
         let mut hook_targets = detect_hook_targets(homes, &targets, dry_run);
-        hook_targets.retain(|h| allowed(h.agent()));
+        hook_targets.retain(|h| h.agent() != "claude-code" && allowed(h.agent()));
         if !no_hooks
             && hook_targets.iter().any(|h| match h {
                 HookTarget::Json { detected, .. } | HookTarget::Standalone { detected, .. } => {
@@ -3439,7 +3487,18 @@ fn is_fastsh_json_hook_item(kind: JsonHookKind, h: &Value) -> bool {
     }
     match kind {
         JsonHookKind::Antigravity => true,
-        JsonHookKind::ClaudeCode => cmd.contains("hook claude-code"),
+        JsonHookKind::ClaudeCode => {
+            // Only the exact command form emitted by older installers is ours.
+            let Some(exe) = cmd.strip_suffix(" hook claude-code") else {
+                return false;
+            };
+            let quoted = |q| exe.strip_prefix(q).and_then(|s| s.strip_suffix(q));
+            h.get("type").and_then(Value::as_str) == Some("command")
+                && quoted('"').or_else(|| quoted('\'')).is_some_and(|s| {
+                    let path = s.replace('\\', "/");
+                    path.ends_with("/fastsh.exe") || path.ends_with("/fastsh")
+                })
+        }
         JsonHookKind::Zcode => {
             cmd.contains("hook zcode")
                 || h.get("args")
@@ -3495,47 +3554,26 @@ fn upsert_json_hook(path: &Path, kind: JsonHookKind, target_exe: &Path) -> Resul
         return write_json_pretty(path, &root_val);
     }
 
-    let (parent_path, hook_item) = match kind {
-        JsonHookKind::ClaudeCode => (
-            &["hooks"][..],
-            json!({
-                "type": "command",
-                "command": claude_code_hook_command(target_exe),
-                "timeout": 5
-            }),
-        ),
-        JsonHookKind::Zcode => {
-            let hooks_obj = json_ensure_obj_path(&mut root_val, &["hooks"])?;
-            hooks_obj.insert("enabled".to_string(), Value::Bool(true));
-            (
-                &["hooks", "events"][..],
-                json!({
-                    "type": "process",
-                    "command": target_exe.to_string_lossy(),
-                    "args": ["hook", "zcode"],
-                    "timeoutMs": 5000,
-                    "onError": "allow"
-                }),
-            )
-        }
-        JsonHookKind::Antigravity => unreachable!(),
-    };
-
-    let parent_obj = json_ensure_obj_path(&mut root_val, parent_path)?;
+    if kind == JsonHookKind::ClaudeCode {
+        return Err("Claude Code routing hooks are no longer supported".to_string());
+    }
+    let hooks_obj = json_ensure_obj_path(&mut root_val, &["hooks"])?;
+    hooks_obj.insert("enabled".to_string(), Value::Bool(true));
+    let hook_item = json!({
+        "type": "process",
+        "command": target_exe.to_string_lossy(),
+        "args": ["hook", "zcode"],
+        "timeoutMs": 5000,
+        "onError": "allow"
+    });
+    let parent_obj = json_ensure_obj_path(&mut root_val, &["hooks", "events"])?;
     let pre_arr = parent_obj
         .entry("PreToolUse")
         .or_insert_with(|| Value::Array(Vec::new()))
         .as_array_mut()
         .ok_or_else(|| "`PreToolUse` must be a JSON array".to_string())?;
 
-    let default_matcher = match kind {
-        JsonHookKind::ClaudeCode => "Bash|PowerShell",
-        JsonHookKind::Zcode => "Bash",
-        JsonHookKind::Antigravity => unreachable!(),
-    };
-
     if let Some(existing) = pre_arr.iter_mut().find(|e| is_fastsh_json_hook_entry(kind, e)) {
-        let mut sole_fastsh = false;
         if let Some(hooks) = existing.get_mut("hooks").and_then(|v| v.as_array_mut()) {
             let mut updated_first = false;
             hooks.retain_mut(|item| {
@@ -3551,21 +3589,10 @@ fn upsert_json_hook(path: &Path, kind: JsonHookKind, target_exe: &Path) -> Resul
                     true
                 }
             });
-            sole_fastsh = hooks.len() == 1;
-        }
-        // Upgrade a fastsh-only Claude Code `"Bash"` entry to `"Bash|PowerShell"` without altering
-        // any shared user hook's matcher.
-        if kind == JsonHookKind::ClaudeCode
-            && sole_fastsh
-            && existing.get("matcher").and_then(|v| v.as_str()) == Some("Bash")
-        {
-            if let Some(obj) = existing.as_object_mut() {
-                obj.insert("matcher".to_string(), json!(default_matcher));
-            }
         }
     } else {
         pre_arr.push(json!({
-            "matcher": default_matcher,
+            "matcher": "Bash",
             "hooks": [hook_item]
         }));
     }
@@ -4860,6 +4887,83 @@ mod tests {
     }
 
     #[test]
+    fn claude_code_migrates_generated_rules_and_preserves_user_files() {
+        let (base, homes) = temp_homes("claude_legacy");
+        let binary = std::env::current_exe().unwrap();
+        let config = homes.claude_json_dir.join(".claude.json");
+        let settings = homes.claude_config_dir.join("settings.json");
+        let rules = homes.claude_config_dir.join("rules");
+        fs::create_dir_all(&rules).unwrap();
+        let rule = rules.join("fastsh.md");
+        let legacy = render_rule_content(false, RuleNaming::DoubleUnderscore, true);
+        let user_hook = r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"audit fastsh hook claude-code"}]}]}}"#;
+        let old_config = r#"{"mcpServers":{"fastsh":{"command":"fastsh","args":["mcp"]}}}"#;
+        fs::write(&config, old_config).unwrap();
+        fs::write(&settings, user_hook).unwrap();
+        fs::write(&rule, &legacy).unwrap();
+
+        let general = run_install_with_opts(&homes, &binary, false, None, true, false).unwrap();
+        assert!(general.contains("--only claude-code"));
+        assert_eq!(fs::read_to_string(&config).unwrap(), old_config);
+        let selected = ["claude-code".to_string()];
+        let install = |dry| {
+            run_install_filtered(&homes, &binary, dry, base.to_str(), true, false, Some(&selected))
+        };
+        assert!(install(true).unwrap().contains("would remove"));
+        assert_eq!(fs::read_to_string(&rule).unwrap(), legacy);
+        install(false).unwrap();
+        assert!(!rule.exists());
+        assert_eq!(fs::read_to_string(rules.join("fastsh.md.fastsh.bak")).unwrap(), legacy);
+
+        let custom = format!("{legacy}\nLocal policy\n");
+        fs::write(&rule, &custom).unwrap();
+        install(false).unwrap();
+        run_uninstall_with_paths(&homes, false).unwrap();
+        assert_eq!(fs::read_to_string(&rule).unwrap(), custom);
+        assert_eq!(fs::read_to_string(&settings).unwrap(), user_hook);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn claude_code_requires_selection_and_never_redirects_native_tools() {
+        let (base, homes) = temp_homes("claude_safety");
+        let binary = std::env::current_exe().unwrap();
+        let config = homes.claude_json_dir.join(".claude.json");
+        let settings = homes.claude_config_dir.join("settings.json");
+        fs::create_dir_all(&homes.claude_config_dir).unwrap();
+        let user_settings = r#"{"permissions":{"deny":["Read(./private)"]},"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"check.sh"}]}]}}"#;
+        fs::write(&settings, user_settings).unwrap();
+        fs::write(&config, "{}").unwrap();
+        run_install_with_opts(&homes, &binary, false, None, true, false).unwrap();
+        assert_eq!(fs::read_to_string(&config).unwrap(), "{}");
+        assert_eq!(fs::read_to_string(&settings).unwrap(), user_settings);
+
+        let selected = ["claude-code".to_string()];
+        let root = base.to_str().unwrap();
+        let install = |dry, root| {
+            run_install_filtered(&homes, &binary, dry, root, true, false, Some(&selected))
+        };
+        let preview = install(true, Some(root)).unwrap();
+        assert!(preview.contains("Claude Code") && preview.contains("deny rules"));
+        assert_eq!(fs::read_to_string(&config).unwrap(), "{}");
+        install(false, Some(root)).unwrap();
+        let cfg = read_json_object_or_empty(&config).unwrap();
+        let args = &cfg["mcpServers"]["fastsh"]["args"];
+        assert_eq!(args, &json!(["mcp", "--root", root]));
+        assert_eq!(fs::read_to_string(&settings).unwrap(), user_settings);
+        for name in ["Bash", "PowerShell"] {
+            let payload = json!({"tool_name": name, "tool_input": {"command": "ls"}});
+            assert_eq!(
+                evaluate_pre_tool_use_hook_with_homes(
+                    HookHost::ClaudeCode, &payload.to_string(), Some(&homes)
+                ),
+                "{}"
+            );
+        }
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
     fn install_dry_run_makes_zero_modifications() {
         let (base, homes) = temp_homes("dry");
         let agy_dir = homes.user_profile.join(".gemini").join("antigravity");
@@ -4929,7 +5033,7 @@ mod tests {
         // Check Claude Code kept numStartups
         let claude_json: Value = serde_json::from_str(&fs::read_to_string(&claude_cfg).unwrap()).unwrap();
         assert_eq!(claude_json["numStartups"], 5);
-        assert!(claude_json["mcpServers"]["fastsh"].is_object());
+        assert!(claude_json.get("mcpServers").is_none());
 
         // Check Codex preserved comment + other server
         let codex_txt = fs::read_to_string(&codex_cfg).unwrap();
@@ -4983,6 +5087,10 @@ mod tests {
         let out = run_install_with_opts(&homes, &src_exe, false, None, true, false).unwrap();
         assert!(out.contains("fastsh.md"));
 
+        run_install_filtered(
+            &homes, &src_exe, false, base.to_str(), true, false, Some(&["claude-code".into()]),
+        ).unwrap();
+
         // Subkey `env` in JSON fastsh entry must be preserved
         let cj: Value = serde_json::from_str(strip_bom(&fs::read_to_string(&claude_cfg).unwrap())).unwrap();
         assert_eq!(cj["mcpServers"]["fastsh"]["env"]["CUSTOM"], "1");
@@ -4997,7 +5105,7 @@ mod tests {
         let claude_rule = homes.user_profile.join(".claude").join("rules").join("fastsh.md");
         let agy_config_rule = agy_dir.join("rules").join("fastsh.md");
         let agy_rule = agy_ide_dir.join("global_workflows").join("fastsh.md");
-        assert!(claude_rule.is_file());
+        assert!(!claude_rule.exists());
         assert!(agy_config_rule.is_file());
         assert!(agy_rule.is_file());
 
@@ -5090,13 +5198,12 @@ mod tests {
             r#"{"decision":"ask"}"#
         );
 
-        let cc_deny = evaluate_pre_tool_use_hook_with_homes(
+        let cc_native = evaluate_pre_tool_use_hook_with_homes(
             HookHost::ClaudeCode,
             r#"{"tool_name":"Bash","tool_input":{"command":"ls -la"}}"#,
             Some(&homes),
         );
-        let cc_deny_v: Value = serde_json::from_str(&cc_deny).unwrap();
-        assert_eq!(cc_deny_v["hookSpecificOutput"]["permissionDecision"], "deny");
+        assert_eq!(cc_native, "{}");
 
         let cc_allow = evaluate_pre_tool_use_hook_with_homes(
             HookHost::ClaudeCode,
@@ -5198,7 +5305,8 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(&cc_settings_path).unwrap()).unwrap();
         assert_eq!(cc_settings["model"], "sonnet");
         let pre_arr = cc_settings["hooks"]["PreToolUse"].as_array().unwrap();
-        assert_eq!(pre_arr.len(), 2);
+        assert_eq!(pre_arr.len(), 1);
+        assert_eq!(pre_arr[0]["matcher"], "Edit");
 
         // Uninstall strips ONLY fastsh rules & hooks
         let uout = run_uninstall_with_paths(&homes, false).unwrap();
@@ -5869,8 +5977,9 @@ model:
         // 2. Corrupt `.claude.json` as the sole detected target -> install returns Err and does NOT write Bash hook
         let claude_json = homes.user_profile.join(".claude.json");
         fs::write(&claude_json, "{corrupt json").unwrap();
-        let err = run_install_with_opts(&homes, &exe, false, None, true, false)
-            .expect_err("all detected targets failing must return Err");
+        let err = run_install_filtered(
+            &homes, &exe, false, base.to_str(), true, false, Some(&["claude-code".into()]),
+        ).expect_err("all detected targets failing must return Err");
         assert!(err.contains("all 1 detected target(s) failed"), "{err}");
         assert!(
             !claude_dir.join("settings.json").exists(),
@@ -6061,12 +6170,11 @@ model:
         // 1. With --no-hooks: rules must NOT mention `# allow-shell`
         run_install_with_opts(&homes, &exe, false, None, true, true).unwrap();
         let agy_no_hooks = fs::read_to_string(agy_cfg_dir.join("rules").join("fastsh.md")).unwrap();
-        let cc_no_hooks =
-            fs::read_to_string(homes.user_profile.join(".claude").join("rules").join("fastsh.md"))
-                .unwrap();
+        let cc_rule = homes.claude_config_dir.join("rules/fastsh.md");
+        assert!(!cc_rule.exists());
         let grok_no_hooks = fs::read_to_string(grok_dir.join("AGENTS.md")).unwrap();
         let hermes_no_hooks = fs::read_to_string(homes.hermes_home.join("SOUL.md")).unwrap();
-        for rule in [&agy_no_hooks, &cc_no_hooks, &grok_no_hooks, &hermes_no_hooks] {
+        for rule in [&agy_no_hooks, &grok_no_hooks, &hermes_no_hooks] {
             assert!(!rule.to_ascii_lowercase().contains("always route"), "{rule}");
             assert!(!rule.contains("# allow-shell"), "{rule}");
             assert!(rule.contains("shell parse error"), "{rule}");
@@ -6084,14 +6192,11 @@ model:
         // 2. With hooks enabled (no_hooks = false): hooked hosts get `# allow-shell`, hookless hosts do NOT
         run_install_with_opts(&homes, &exe, false, None, true, false).unwrap();
         let agy_with_hooks = fs::read_to_string(agy_cfg_dir.join("rules").join("fastsh.md")).unwrap();
-        let cc_with_hooks =
-            fs::read_to_string(homes.user_profile.join(".claude").join("rules").join("fastsh.md"))
-                .unwrap();
         let grok_with_hooks = fs::read_to_string(grok_dir.join("AGENTS.md")).unwrap();
         let hermes_with_hooks = fs::read_to_string(homes.hermes_home.join("SOUL.md")).unwrap();
 
         assert!(agy_with_hooks.contains("# allow-shell"));
-        assert!(cc_with_hooks.contains("# allow-shell"));
+        assert!(!cc_rule.exists());
         assert!(!grok_with_hooks.contains("# allow-shell"));
         assert!(!hermes_with_hooks.contains("# allow-shell"));
 
@@ -6469,7 +6574,9 @@ model:
         );
 
         let exe = std::env::current_exe().unwrap();
-        let out = run_install_with_opts(&homes, &exe, false, None, true, false).unwrap();
+        let out = run_install_filtered(
+            &homes, &exe, false, base.to_str(), true, false, Some(&["claude-code".into()]),
+        ).unwrap();
         assert!(out.contains("Claude Code"), "{out}");
 
         let cj: Value =
@@ -6479,23 +6586,23 @@ model:
 
         let rule = custom.join("rules").join("fastsh.md");
         let settings = custom.join("settings.json");
-        assert!(rule.is_file());
-        assert!(fs::read_to_string(&settings).unwrap().contains("hook claude-code"));
+        assert!(!rule.exists());
+        assert!(!settings.exists());
 
         // Default locations stay completely untouched.
         assert_eq!(fs::read_to_string(&default_json).unwrap(), default_orig);
         assert!(!homes.user_profile.join(".claude").exists());
 
-        // Hook enforces once fastsh MCP is configured in CLAUDE_CONFIG_DIR.
+        // Old hooks must defer to Claude Code even after explicit registration.
         let decision =
             evaluate_pre_tool_use_hook_with_homes(HookHost::ClaudeCode, bash_payload, Some(&homes));
-        assert!(decision.contains("\"deny\""), "expected deny, got: {decision}");
+        assert_eq!(decision, "{}");
 
         // Uninstall cleans only the custom dir and leaves the default `.claude.json` untouched.
         let uout = run_uninstall_with_paths(&homes, false).unwrap();
         assert!(uout.contains("removed"), "{uout}");
         assert!(!rule.exists());
-        assert!(!fs::read_to_string(&settings).unwrap().contains("hook claude-code"));
+        assert!(!settings.exists());
         let cj_after: Value =
             serde_json::from_str(strip_bom(&fs::read_to_string(&claude_json).unwrap())).unwrap();
         assert!(cj_after["mcpServers"].get("fastsh").is_none());
@@ -6575,9 +6682,11 @@ model:
         fs::write(homes.user_profile.join(".claude.json"), "{}").unwrap();
 
         let only = vec!["claude-code".to_string()];
-        let out = run_install_filtered(&homes, &exe, false, None, true, false, Some(&only)).unwrap();
+        let out = run_install_filtered(
+            &homes, &exe, false, base.to_str(), true, false, Some(&only),
+        ).unwrap();
         assert!(out.contains("skipped (not in --only)"), "{out}");
-        assert!(homes.user_profile.join(".claude").join("rules").join("fastsh.md").is_file());
+        assert!(!homes.claude_config_dir.join("rules/fastsh.md").exists());
         assert!(!homes.user_profile.join(".gemini").join("config").join("mcp_config.json").exists());
         assert!(!homes.user_profile.join(".gemini").join("config").join("rules").join("fastsh.md").exists());
         assert!(!homes.user_profile.join(".gemini").join("config").join("hooks.json").exists());
@@ -6782,7 +6891,7 @@ model:
     }
 
     #[test]
-    fn hook_allows_clean_ps_literal_pipes_blocks_smuggling_and_hooks_claude_powershell() {
+    fn hook_allows_clean_ps_literal_pipes_and_leaves_claude_powershell_native() {
         let allowed = [
             r#"'["echo a","echo b"]' | fastsh batch --stdin"#,
             r#"'[{"cmd":"echo ''hi''"},{"cmd":"echo $HOME","timeout_ms":5000}]' | fastsh batch --stdin --max-concurrency 4 --timeout-ms 15000"#,
@@ -6963,24 +7072,7 @@ model:
             &cc_ps_payload,
             Some(&homes),
         );
-        let cc_ps_v: Value = serde_json::from_str(&cc_ps_resp).unwrap();
-        assert_eq!(cc_ps_v["hookSpecificOutput"]["permissionDecision"], "deny");
-
-        // Claude Code settings.json installs `"matcher": "Bash|PowerShell"`
-        let exe = std::env::current_exe().unwrap();
-        let only_cc = vec!["claude-code".to_string()];
-        run_install_filtered(&homes, &exe, false, None, true, false, Some(&only_cc)).unwrap();
-        let cc_settings: Value = serde_json::from_str(
-            &fs::read_to_string(homes.claude_config_dir.join("settings.json")).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(
-            cc_settings["hooks"]["PreToolUse"][0]["matcher"],
-            "Bash|PowerShell"
-        );
-        let cc_rule =
-            fs::read_to_string(homes.claude_config_dir.join("rules").join("fastsh.md")).unwrap();
-        assert!(cc_rule.contains("mcp__fastsh__run"), "{cc_rule}");
+        assert_eq!(cc_ps_resp, "{}");
 
         let _ = fs::remove_dir_all(&base);
     }

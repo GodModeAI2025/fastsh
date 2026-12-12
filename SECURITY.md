@@ -4,6 +4,18 @@
 
 ---
 
+## Claude Code permissions
+
+Local MCP servers run [outside Claude Code's Bash sandbox](https://code.claude.com/docs/en/sandboxing).
+Claude evaluates [MCP tool permissions](https://code.claude.com/docs/en/permissions#mcp)
+separately. Native deny rules for commands or paths do not constrain operations
+inside fastsh. This applies to every tool, including interactive sessions.
+
+`fastsh install` skips Claude Code unless explicitly selected. It never installs
+a Claude shell redirection hook or usage rule. Existing installations may
+still point to an older binary. [Disable or update them](docs/AGENT_SETUP.md#claude-code)
+before use. Keep the server disabled if a native deny rule must apply.
+
 ## What `fastsh` Protects
 
 | Control | Scope | Source |
@@ -15,7 +27,7 @@
 | **Verified self-update** | `fastsh update [--check]` is strictly user-invoked (never automatic), pins HTTPS GitHub release hosts, verifies the downloaded binary against `SHA256SUMS.txt` using Windows CNG before atomically replacing the executable, and refuses dev/Scoop/winget paths. | `src/update.rs`, `src/hash_ops.rs` |
 | **Process isolation & cleanup** | External processes spawn via `CreateProcessW` with `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` inside a Win32 Job Object (`KILL_ON_JOB_CLOSE`); child pipe holders close after 150 ms. | `src/runner_win.rs` |
 | **Bounded output & web reads** | Caps text downloads at `2 MiB` and `-o` binaries at `50 MiB`, detects NUL bytes in the first 8 KB, and strips ANSI/OSC escapes before returning output. | `src/web.rs`, `src/output.rs` |
-| **Safe config patching** | `fastsh install` writes `.fastsh.bak` backups, preserves JSONC comments and existing servers/hooks. `fastsh hook` only denies accidental `run_command`/`Bash`/`PowerShell` fallbacks, rejects PowerShell smuggling tokens, and fails open (`ask` / `{}`). | `src/install.rs` |
+| **Safe config patching** | The installer backs up modified configurations, preserves unrelated entries and skips Claude Code unless selected. Legacy Claude hooks return `{}`. | `src/install.rs` |
 
 ---
 
