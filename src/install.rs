@@ -3568,20 +3568,15 @@ fn write_json_pretty(path: &Path, val: &Value) -> Result<bool, String> {
     Ok(backed_up)
 }
 
-fn shell_hook_command(target_exe: &Path, host: &str) -> String {
+fn antigravity_hook_command(target_exe: &Path) -> String {
     let exe = target_exe.to_string_lossy();
     #[cfg(windows)]
     {
-        let exe = if host == "claude-code" {
-            exe.replace('\\', "/")
-        } else {
-            exe.into_owned()
-        };
-        format!("\"{exe}\" hook {host}")
+        format!("\"{exe}\" hook antigravity")
     }
     #[cfg(not(windows))]
     {
-        format!("'{}' hook {host}", exe.replace('\'', "'\\''"))
+        format!("'{}' hook antigravity", exe.replace('\'', "'\\''"))
     }
 }
 
@@ -3654,7 +3649,7 @@ fn upsert_json_hook(path: &Path, kind: JsonHookKind, target_exe: &Path) -> Resul
                     "matcher": "run_command",
                     "hooks": [{
                         "type": "command",
-                        "command": shell_hook_command(target_exe, "antigravity"),
+                        "command": antigravity_hook_command(target_exe),
                         "timeout": 5
                     }]
                 }]
@@ -5024,20 +5019,29 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn macos_hooks_run_the_literal_installed_path() {
+    fn macos_antigravity_hook_runs_the_literal_installed_path() {
         use std::{os::unix::fs::PermissionsExt, process::Command};
         let (base, _) = temp_homes("mac_hooks");
         let exe = base.join("fastsh ' \" $HOME");
         fs::write(&exe, "#!/bin/sh\nprintf '%s %s' \"$1\" \"$2\"\n").unwrap();
         fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
-        for (command, host) in [
-            (shell_hook_command(&exe, "antigravity"), "antigravity"),
-            (shell_hook_command(&exe, "claude-code"), "claude-code"),
-        ] {
-            let out = Command::new("/bin/sh").args(["-c", &command]).output().unwrap();
-            assert!(out.status.success());
-            assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("hook {host}"));
-        }
+        let command = antigravity_hook_command(&exe);
+        let out = Command::new("/bin/sh").args(["-c", &command]).output().unwrap();
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), "hook antigravity");
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn claude_code_hook_writer_refuses_to_change_settings() {
+        let (base, _) = temp_homes("claude_hook");
+        let settings = base.join("settings.json");
+        let original = r#"{"permissions":{"deny":["Read(./private)"]}}"#;
+        fs::write(&settings, original).unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let error = upsert_json_hook(&settings, JsonHookKind::ClaudeCode, &exe).unwrap_err();
+        assert!(error.contains("Claude Code"), "{error}");
+        assert_eq!(fs::read_to_string(settings).unwrap(), original);
         fs::remove_dir_all(base).unwrap();
     }
 
@@ -6541,7 +6545,7 @@ model:
         {
             // Simplified Antigravity hook command avoids cmd.exe `if exist (...)` parenthesis hazard.
             let paren_exe = Path::new(r"C:\tools (local)\fastsh.exe");
-            let cmd = shell_hook_command(paren_exe, "antigravity");
+            let cmd = antigravity_hook_command(paren_exe);
             assert_eq!(
                 cmd,
                 r#""C:\tools (local)\fastsh.exe" hook antigravity"#
